@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useId } from 'react';
 import { Order, OrderItem, ProductGroup, ProductVariant } from '../../models/orderTypes';
 import ProductSelectionModal from './ProductSelectionModal';
 import { calculateTotalPrice } from '../../utils/order-calculations';
 import { isLegacyOrder, orderItemsToGroups, groupsToOrderItems, calculateGroupSubtotal, calculateGroupsTotalQuantity } from '../../utils/product-group-utils';
 import OrderFormLegacyTable from './OrderFormLegacy';
 import ProductGroupCard from './ProductGroupCard';
+import ConversationImportModal, { ConversationExtraction } from './ConversationImportModal';
 import {
     DndContext,
     closestCenter,
@@ -30,9 +31,17 @@ interface OrderFormProps {
     isEdit?: boolean;
     hideButtons?: boolean;
     submitTrigger?: number;
+    /** 대화 분석 결과를 마운트 시 폼에 채움 (견적서 페이지용) */
+    importedExtraction?: ConversationExtraction | null;
+    /** 제출 버튼 문구 (기본: 주문 등록/주문 수정) */
+    submitLabel?: string;
+    /** 폼 내 "대화로 자동 입력" 버튼 숨김 */
+    hideImportButton?: boolean;
+    /** 견적 모드: 주문 저장용 필수값 검증을 건너뜀 (사이즈·색상·단가가 비어도 견적서는 볼 수 있게) */
+    quoteMode?: boolean;
 }
 
-export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = false, hideButtons = false, submitTrigger }: OrderFormProps) {
+export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = false, hideButtons = false, submitTrigger, importedExtraction, submitLabel, hideImportButton = false, quoteMode = false }: OrderFormProps) {
     // =========================================================================
     // 공통 상태
     // =========================================================================
@@ -49,6 +58,9 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
     const [autoShipping, setAutoShipping] = useState<boolean>(true);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [showProductModal, setShowProductModal] = useState(false);
+    const [showConversationModal, setShowConversationModal] = useState(false);
+    const formId = useId(); // 폼 밖 하단 제출 버튼을 폼에 연결
+    const [importNotes, setImportNotes] = useState<string[]>([]);
 
     // =========================================================================
     // 레거시 모드 상태
@@ -118,6 +130,19 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
                     setExpandedGroups(new Set(groups.map(g => g.id)));
                 }
             }
+        } else if (importedExtraction) {
+            // 대화 분석 결과로 시작 (견적서 페이지). 초기화 안에서 처리해야 StrictMode 재실행에도 안전
+            setIsLegacyMode(false);
+            const groups = extractionToGroups(importedExtraction);
+            setProductGroups(groups);
+            setExpandedGroups(new Set(groups.map(g => g.id)));
+            setOrderData(prev => ({
+                ...prev,
+                customerName: importedExtraction.customer.name ?? '',
+                phone: importedExtraction.customer.phone ?? '',
+                address: importedExtraction.customer.address ?? '',
+            }));
+            setImportNotes(extractionNotes(importedExtraction));
         } else {
             // 새 주문: 계층형 UI, 빈 그룹 1개
             setIsLegacyMode(false);
@@ -125,7 +150,7 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
             setProductGroups([initialGroup]);
             setExpandedGroups(new Set([initialGroup.id]));
         }
-    }, [initialData, isEdit]);
+    }, [initialData, isEdit, importedExtraction]);
 
     // 외부 제출 트리거
     useEffect(() => {
@@ -574,6 +599,30 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
     };
 
     // =========================================================================
+    // 대화 → 자동 입력
+    // =========================================================================
+    const handleConversationApply = (result: ConversationExtraction) => {
+        const newGroups = extractionToGroups(result);
+
+        // 기존에 입력한 상품이 없으면(빈 그룹뿐) 교체, 있으면 뒤에 추가
+        setProductGroups(prev => {
+            const hasContent = prev.some(g => g.product || g.productId);
+            return hasContent ? [...prev, ...newGroups] : newGroups;
+        });
+        setExpandedGroups(prev => new Set([...prev, ...newGroups.map(g => g.id)]));
+
+        // 고객 정보는 비어 있는 칸만 채움
+        setOrderData(prev => ({
+            ...prev,
+            customerName: prev.customerName?.trim() ? prev.customerName : (result.customer.name ?? ''),
+            phone: prev.phone?.trim() ? prev.phone : (result.customer.phone ?? ''),
+            address: prev.address?.trim() ? prev.address : (result.customer.address ?? ''),
+        }));
+
+        setImportNotes(extractionNotes(result));
+    };
+
+    // =========================================================================
     // 폼 유효성 검사
     // =========================================================================
     const validateForm = (): { isValid: boolean; errors: string[] } => {
@@ -688,7 +737,9 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
 
         if (isSubmitting) return;
 
-        const validation = validateForm();
+        const validation = quoteMode
+            ? { isValid: (isLegacyMode ? (orderData.items?.length || 0) : groupsToOrderItems(productGroups).length) > 0, errors: ['최소 하나 이상의 상품을 추가해주세요.'] }
+            : validateForm();
         if (!validation.isValid) {
             alert(validation.errors.join('\n'));
             return;
@@ -726,7 +777,7 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
     // =========================================================================
     return (
         <div className="w-full">
-            <form onSubmit={handleSubmit} className="flex flex-col h-full">
+            <form id={formId} onSubmit={handleSubmit} noValidate={quoteMode} className="flex flex-col h-full">
                 <div className="space-y-6">
                     {/* 고객 정보 섹션 */}
                     <div className="border border-gray-200 dark:border-gray-700 rounded-lg">
@@ -802,6 +853,16 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
                                             }
                                         </span>
                                     </div>
+                                    <div className="flex items-center gap-2">
+                                    {!isLegacyMode && !hideImportButton && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowConversationModal(true)}
+                                            className="flex items-center px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 transition-colors font-medium"
+                                        >
+                                            대화로 자동 입력
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={isLegacyMode ? handleAddItem : handleAddGroup}
@@ -812,10 +873,25 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
                                         </svg>
                                         {isLegacyMode ? '상품 추가' : '상품 그룹 추가'}
                                     </button>
+                                    </div>
                                 </div>
                             </div>
 
                             <div className="p-6">
+                                {importNotes.length > 0 && (
+                                    <div className="mb-4 rounded-md border border-yellow-300 bg-yellow-50 dark:bg-yellow-900/20 px-4 py-3 text-sm text-yellow-800 dark:text-yellow-200">
+                                        <div className="flex items-start justify-between gap-4">
+                                            <div>
+                                                <p className="font-semibold mb-1">자동 입력 확인 필요</p>
+                                                <ul className="list-disc pl-5 space-y-0.5">
+                                                    {importNotes.map((n, i) => <li key={i}>{n}</li>)}
+                                                </ul>
+                                            </div>
+                                            <button type="button" onClick={() => setImportNotes([])}
+                                                className="text-yellow-700 hover:text-yellow-900 text-lg leading-none">×</button>
+                                        </div>
+                                    </div>
+                                )}
                                 {/* ================= 레거시 모드 ================= */}
                                 {isLegacyMode && (
                                     <>
@@ -1029,6 +1105,7 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
                             </button>
                             <button
                                 type="submit"
+                                form={formId}
                                 disabled={isSubmitting}
                                 className="px-8 py-3 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium shadow-md flex items-center"
                             >
@@ -1045,7 +1122,7 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
                                         <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                                         </svg>
-                                        {isEdit ? '주문 수정' : '주문 등록'}
+                                        {submitLabel ?? (isEdit ? '주문 수정' : '주문 등록')}
                                     </>
                                 )}
                             </button>
@@ -1062,6 +1139,12 @@ export default function OrderForm({ onSubmit, onCancel, initialData, isEdit = fa
                     setCurrentGroupIndex(null);
                 }}
                 onSelect={handleProductSelect}
+            />
+
+            <ConversationImportModal
+                isOpen={showConversationModal}
+                onClose={() => setShowConversationModal(false)}
+                onApply={handleConversationApply}
             />
 
             {/* 드래그 중 커서 스타일 */}
@@ -1101,4 +1184,42 @@ function EmptyState() {
             <p className="text-gray-400 dark:text-gray-500 text-sm mt-1">상품 추가 버튼을 클릭하여 상품을 등록하세요</p>
         </div>
     );
+}
+
+// 대화 분석 결과 → 상품 그룹 (순수 함수)
+function extractionToGroups(result: ConversationExtraction): ProductGroup[] {
+    const stamp = Date.now();
+    const rand = () => Math.random().toString(36).slice(2, 7);
+    return result.groups.map((g, gi) => ({
+        id: `group-${stamp}-${gi}-${rand()}`,
+        product: g.productName,
+        productId: g.productId ?? undefined,
+        price: g.price,
+        variants: (g.variants.length > 0 ? g.variants : [{ color: '', size: '', quantity: 1, remarks: '' }])
+            .map((v, vi) => ({
+                id: `variant-${stamp}-${gi}-${vi}-${rand()}`,
+                color: v.color,
+                size: v.size,
+                quantity: Math.max(0, v.quantity),
+                remarks: v.remarks,
+            })),
+        printings: g.printings.map((pr, pi) => ({
+            id: `printing-${stamp}-${gi}-${pi}-${rand()}`,
+            ...pr,
+        })),
+        extraLargePrintingQuantity: 0,
+        extraLargePrintingPrice: 0,
+    }));
+}
+
+// 담당자 확인용 메모 (매칭 경고 + AI 메모)
+function extractionNotes(result: ConversationExtraction): string[] {
+    const warnings = result.groups.flatMap(g =>
+        g.matchConfidence === 'none'
+            ? [`"${g.requestedProduct}" — 카탈로그에서 제품을 찾지 못했어요. 제품을 직접 선택하고 단가를 확인하세요.`]
+            : g.matchConfidence === 'low'
+                ? [`"${g.requestedProduct}" → "${g.productName}"로 추정했어요. 맞는지 확인하세요.`]
+                : []
+    );
+    return [...warnings, ...result.notes];
 }

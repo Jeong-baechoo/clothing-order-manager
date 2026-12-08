@@ -7,9 +7,10 @@ import InvoicePreview from '../print/InvoicePreview';
 interface OrderDetailProps {
     order: Order;
     onClose: () => void;
+    title?: string;
 }
 
-export default function OrderDetailView({ order, onClose }: OrderDetailProps) {
+export default function OrderDetailView({ order, onClose, title = '주문 상세 정보' }: OrderDetailProps) {
 
     return (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 print:bg-white print:block">
@@ -17,7 +18,7 @@ export default function OrderDetailView({ order, onClose }: OrderDetailProps) {
                 <div className="p-6 print:p-4">
                     {/* 헤더 - 인쇄 시 숨김 */}
                     <div className="flex justify-between items-center mb-6 print:hidden">
-                        <h2 className="text-xl font-bold">주문 상세 정보</h2>
+                        <h2 className="text-xl font-bold">{title}</h2>
                         <button
                             onClick={onClose}
                             className="text-gray-500 hover:text-gray-700 p-2 hover:bg-gray-100 rounded-full transition-colors"
